@@ -25,6 +25,7 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  overflow-x: hidden;
 }
 
 button,
@@ -167,24 +168,41 @@ button {
   align-items: start;
   justify-content: space-between;
   gap: 0.9rem;
+  flex-wrap: wrap;
 }
 
 .hero-actions {
   display: flex;
   align-items: center;
   gap: 0.65rem;
+  width: 100%;
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .household-switcher {
   display: grid;
   gap: 0.4rem;
-  flex: 1;
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
 .household-switcher span,
 .sheet-form span {
   font-weight: 800;
   color: #6d3777;
+}
+
+.household-switcher--summary {
+  padding: 1rem 1.1rem;
+  border-radius: 22px;
+  background: rgba(255, 248, 255, 0.82);
+  box-shadow: inset 0 0 0 1px rgba(191, 151, 216, 0.24);
+}
+
+.household-switcher--summary strong {
+  font-size: 1.15rem;
+  color: #4c1d63;
 }
 
 .household-switcher select,
@@ -389,6 +407,19 @@ button {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.55rem;
   margin-top: 0.95rem;
+}
+
+.grid-two {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.grid-two--location {
+  align-items: end;
+}
+
+.location-create-button {
+  width: 100%;
 }
 
 .primary-button,
@@ -719,6 +750,15 @@ button {
   .hero--dashboard {
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: start;
+  }
+
+  .hero-actions {
+    width: auto;
+    justify-content: flex-end;
+  }
+
+  .household-switcher {
+    flex: 1 1 auto;
   }
 
   .household-grid {

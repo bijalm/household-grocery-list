@@ -3,7 +3,6 @@ import {
   DEFAULT_LOCATION,
   DEFAULT_QUANTITY_UNIT,
   HOUSEHOLD_STORAGE_KEY,
-  LOCATION_OPTIONS,
   QUANTITY_UNIT_OPTIONS,
   STATUS,
 } from "./constants";
@@ -12,6 +11,7 @@ import { hasSupabaseConfig, supabase } from "./supabase";
 const EMPTY_FORM = {
   name: "",
   location: DEFAULT_LOCATION,
+  newLocation: "",
   quantity: "",
   quantityUnit: DEFAULT_QUANTITY_UNIT,
 };
@@ -29,22 +29,25 @@ function getFriendlyErrorMessage(message) {
     return "Supabase connected, but public.households is blocking access. Apply the SQL in supabase/setup.sql so the household selector can load and create homes.";
   }
 
+  if (message.includes("permission denied for table household_locations")) {
+    return "Supabase connected, but public.household_locations is blocking access. Apply the SQL in supabase/setup.sql so homes can keep shared location labels.";
+  }
+
   if (
     message.includes('relation "items" does not exist') ||
-    message.includes('relation "households" does not exist')
+    message.includes('relation "households" does not exist') ||
+    message.includes('relation "household_locations" does not exist')
   ) {
     return "Supabase needs the latest tables. Run the SQL in supabase/setup.sql, then refresh the app.";
   }
 
   if (
-    message.includes('column "location" does not exist') ||
-    message.includes('column "quantity_unit" does not exist') ||
-    message.includes('column "household_id" does not exist') ||
     message.includes("Could not find the 'location' column of 'items' in the schema cache") ||
     message.includes("Could not find the 'quantity_unit' column of 'items' in the schema cache") ||
-    message.includes("Could not find the 'household_id' column of 'items' in the schema cache")
+    message.includes("Could not find the 'household_id' column of 'items' in the schema cache") ||
+    message.includes("Could not find the 'label' column of 'household_locations' in the schema cache")
   ) {
-    return "Supabase is missing the latest household and item columns. Re-run supabase/setup.sql, then refresh the app.";
+    return "Supabase is missing the latest schema. Re-run supabase/setup.sql, then refresh the app.";
   }
 
   return message;
@@ -56,6 +59,10 @@ function normalizeQuantityInput(value) {
   }
 
   return value.replace(/[^\d]/g, "");
+}
+
+function normalizeLocationLabel(value) {
+  return value.trim().replace(/\s+/g, " ");
 }
 
 function getQuantityValue(quantity) {
@@ -79,9 +86,14 @@ function getInitialHouseholdId() {
   return window.localStorage.getItem(HOUSEHOLD_STORAGE_KEY) ?? "";
 }
 
+function getResolvedStatus(quantity, currentStatus) {
+  return quantity === "0" ? STATUS.SHOPPING : currentStatus;
+}
+
 function App() {
   const [items, setItems] = useState([]);
   const [households, setHouseholds] = useState([]);
+  const [locationOptions, setLocationOptions] = useState([]);
   const [selectedHouseholdId, setSelectedHouseholdId] = useState(getInitialHouseholdId);
   const [newHouseholdName, setNewHouseholdName] = useState("");
   const [editingHouseholdId, setEditingHouseholdId] = useState(null);
@@ -92,6 +104,7 @@ function App() {
   const [loadingHouseholds, setLoadingHouseholds] = useState(true);
   const [loadingItems, setLoadingItems] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savingLocation, setSavingLocation] = useState(false);
   const [creatingHousehold, setCreatingHousehold] = useState(false);
   const [savingHousehold, setSavingHousehold] = useState(false);
   const [deletingHouseholdId, setDeletingHouseholdId] = useState(null);
@@ -169,19 +182,28 @@ function App() {
       const nextHouseholds = data ?? [];
       setHouseholds(nextHouseholds);
 
-      if (nextHouseholds.length > 0) {
-        const storedId = getInitialHouseholdId();
-        const validStored = nextHouseholds.some(
-          (household) => String(household.id) === String(storedId),
-        );
-
-        if (!validStored && !selectedHouseholdId) {
-          const fallbackId = String(nextHouseholds[0].id);
-          setSelectedHouseholdId(fallbackId);
-          window.localStorage.setItem(HOUSEHOLD_STORAGE_KEY, fallbackId);
-        }
+      if (nextHouseholds.length === 0) {
+        setSelectedHouseholdId("");
+        setLoadingHouseholds(false);
+        return;
       }
 
+      const storedId = getInitialHouseholdId();
+      const validStored = nextHouseholds.some(
+        (household) => String(household.id) === String(storedId),
+      );
+      const validSelected = nextHouseholds.some(
+        (household) => String(household.id) === String(selectedHouseholdId),
+      );
+
+      const nextSelectedId = validStored
+        ? String(storedId)
+        : validSelected
+          ? String(selectedHouseholdId)
+          : String(nextHouseholds[0].id);
+
+      setSelectedHouseholdId(nextSelectedId);
+      window.localStorage.setItem(HOUSEHOLD_STORAGE_KEY, nextSelectedId);
       setLoadingHouseholds(false);
     }
 
@@ -191,6 +213,49 @@ function App() {
       ignore = true;
     };
   }, []);
+
+  useEffect(() => {
+    let ignore = false;
+
+    async function loadLocations() {
+      if (!hasSupabaseConfig || !selectedHouseholdId) {
+        setLocationOptions([]);
+        return;
+      }
+
+      const { data, error: fetchError } = await supabase
+        .from("household_locations")
+        .select("id, household_id, label")
+        .eq("household_id", selectedHouseholdId)
+        .order("label", { ascending: true });
+
+      if (ignore) {
+        return;
+      }
+
+      if (fetchError) {
+        setError(getFriendlyErrorMessage(fetchError.message));
+        setLocationOptions([]);
+        return;
+      }
+
+      const labels = (data ?? []).map((entry) => entry.label);
+      setLocationOptions(labels);
+      setForm((current) => ({
+        ...current,
+        location:
+          current.location && current.location !== "__new__" && labels.includes(current.location)
+            ? current.location
+            : labels[0] ?? DEFAULT_LOCATION,
+      }));
+    }
+
+    loadLocations();
+
+    return () => {
+      ignore = true;
+    };
+  }, [selectedHouseholdId]);
 
   useEffect(() => {
     let ignore = false;
@@ -252,6 +317,8 @@ function App() {
     setSelectedHouseholdId(nextId);
     window.localStorage.setItem(HOUSEHOLD_STORAGE_KEY, nextId);
     setItems([]);
+    setLocationOptions([]);
+    setSearchQuery("");
     setEditingId(null);
     setSheetOpen(false);
   }
@@ -259,6 +326,7 @@ function App() {
   function returnToHouseholdChooser() {
     setSelectedHouseholdId("");
     setItems([]);
+    setLocationOptions([]);
     setSearchQuery("");
     setEditingId(null);
     setEditingHouseholdId(null);
@@ -288,15 +356,85 @@ function App() {
   function closeSheet() {
     setSheetOpen(false);
     setEditingId(null);
-    setForm(EMPTY_FORM);
+    setForm({
+      ...EMPTY_FORM,
+      location: locationOptions[0] ?? DEFAULT_LOCATION,
+    });
     setDestination(STATUS.INVENTORY);
   }
 
   function openAddSheet(status = activeView) {
-    setForm(EMPTY_FORM);
+    setForm({
+      ...EMPTY_FORM,
+      location: locationOptions[0] ?? DEFAULT_LOCATION,
+    });
     setDestination(status);
     setEditingId(null);
     setSheetOpen(true);
+  }
+
+  async function ensureLocationLabel(rawLabel) {
+    const label = normalizeLocationLabel(rawLabel);
+
+    if (!label) {
+      throw new Error("Location label is required.");
+    }
+
+    if (!selectedHouseholdId) {
+      throw new Error("Choose a household before creating a location label.");
+    }
+
+    const existingMatch = locationOptions.find(
+      (option) => option.toLowerCase() === label.toLowerCase(),
+    );
+
+    if (existingMatch) {
+      return existingMatch;
+    }
+
+    const { data, error: insertError } = await supabase
+      .from("household_locations")
+      .insert({
+        household_id: selectedHouseholdId,
+        label,
+      })
+      .select("label")
+      .single();
+
+    if (insertError) {
+      throw insertError;
+    }
+
+    setLocationOptions((current) =>
+      [...current, data.label].sort((a, b) => a.localeCompare(b)),
+    );
+
+    return data.label;
+  }
+
+  async function handleCreateLocationLabel() {
+    if (!hasSupabaseConfig) {
+      setError(
+        "Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+      );
+      return;
+    }
+
+    setSavingLocation(true);
+    setError("");
+
+    try {
+      const createdLabel = await ensureLocationLabel(form.newLocation);
+      setForm((current) => ({
+        ...current,
+        location: createdLabel,
+        newLocation: "",
+      }));
+    } catch (locationError) {
+      setError(getFriendlyErrorMessage(locationError.message));
+    }
+
+    setSavingLocation(false);
   }
 
   async function handleCreateHousehold(event) {
@@ -320,6 +458,20 @@ function App() {
     if (createError) {
       setCreatingHousehold(false);
       setError(getFriendlyErrorMessage(createError.message));
+      return;
+    }
+
+    const defaultLocations = ["Kitchen", "Fridge", "Pantry"];
+    const { error: seedError } = await supabase.from("household_locations").insert(
+      defaultLocations.map((label) => ({
+        household_id: data.id,
+        label,
+      })),
+    );
+
+    if (seedError) {
+      setCreatingHousehold(false);
+      setError(getFriendlyErrorMessage(seedError.message));
       return;
     }
 
@@ -429,13 +581,26 @@ function App() {
     setSaving(true);
     setError("");
 
+    let resolvedLocation = form.location || locationOptions[0] || DEFAULT_LOCATION;
+
+    try {
+      if (form.location === "__new__") {
+        resolvedLocation = await ensureLocationLabel(form.newLocation);
+      }
+    } catch (locationError) {
+      setSaving(false);
+      setError(getFriendlyErrorMessage(locationError.message));
+      return;
+    }
+
+    const normalizedQuantity = form.quantity.trim() || null;
     const payload = {
       household_id: selectedHouseholdId,
       name: trimmedName,
-      location: form.location,
-      quantity: form.quantity.trim() || null,
+      location: resolvedLocation,
+      quantity: normalizedQuantity,
       quantity_unit: form.quantityUnit,
-      status: destination,
+      status: normalizedQuantity === "0" ? STATUS.SHOPPING : destination,
     };
 
     const query = editingId
@@ -458,8 +623,8 @@ function App() {
     const { data, error: submitError } = await query;
 
     if (submitError) {
-      setError(getFriendlyErrorMessage(submitError.message));
       setSaving(false);
+      setError(getFriendlyErrorMessage(submitError.message));
       return;
     }
 
@@ -471,14 +636,23 @@ function App() {
       return [data, ...current];
     });
 
+    if (data.status === STATUS.SHOPPING) {
+      setActiveView(STATUS.SHOPPING);
+    }
+
     closeSheet();
     setSaving(false);
   }
 
   function startEditing(item) {
+    const locationMatch = locationOptions.find(
+      (option) => option.toLowerCase() === String(item.location || "").toLowerCase(),
+    );
+
     setForm({
       name: item.name,
-      location: item.location || DEFAULT_LOCATION,
+      location: locationMatch ?? item.location ?? locationOptions[0] ?? DEFAULT_LOCATION,
+      newLocation: "",
       quantity: item.quantity ?? "",
       quantityUnit: item.quantity_unit || DEFAULT_QUANTITY_UNIT,
     });
@@ -541,7 +715,14 @@ function App() {
     setError("");
 
     try {
-      await updateItem(item.id, { quantity: String(nextQuantity) });
+      await updateItem(item.id, {
+        quantity: String(nextQuantity),
+        status: getResolvedStatus(String(nextQuantity), item.status),
+      });
+
+      if (nextQuantity === 0) {
+        setActiveView(STATUS.SHOPPING);
+      }
     } catch (updateError) {
       setError(getFriendlyErrorMessage(updateError.message));
     }
@@ -697,7 +878,7 @@ function App() {
                       onClick={cancelHouseholdEdit}
                       aria-label="Cancel household edit"
                     >
-                      ×
+                      x
                     </button>
                   </div>
 
@@ -733,7 +914,7 @@ function App() {
         <section className="hero hero--dashboard">
           <div>
             <p className="eyebrow">Shared Household Tracker</p>
-            <h1>Keep {selectedHousehold.name} stocked without overthinking it.</h1>
+            <h1>{selectedHousehold.name}</h1>
             <p className="hero-copy">
               Keep daily essentials visible, move things between home and shopping
               fast, and give everyone one place to check.
@@ -745,19 +926,10 @@ function App() {
           </div>
 
           <div className="hero-tools">
-            <label className="household-switcher">
-              <span>Household</span>
-              <select
-                value={selectedHouseholdId}
-                onChange={(event) => persistHouseholdSelection(event.target.value)}
-              >
-                {households.map((household) => (
-                  <option key={household.id} value={household.id}>
-                    {household.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="household-switcher household-switcher--summary">
+              <span>Current household</span>
+              <strong>{selectedHousehold.name}</strong>
+            </div>
 
             <div className="hero-actions">
               <button
@@ -798,7 +970,7 @@ function App() {
                 onClick={cancelHouseholdEdit}
                 aria-label="Close household editor"
               >
-                ×
+                x
               </button>
             </div>
 
@@ -875,7 +1047,7 @@ function App() {
           <section className="list-column">
             {visibleItems.length === 0 ? (
               <div className="empty-state empty-state--large">
-                <div className="empty-state__icon">⌂</div>
+                <div className="empty-state__icon">H</div>
                 <h3>
                   {activeView === STATUS.INVENTORY
                     ? "Nothing at home yet"
@@ -942,7 +1114,7 @@ function App() {
                   onClick={closeSheet}
                   aria-label="Close"
                 >
-                  ×
+                  x
                 </button>
               </div>
 
@@ -965,13 +1137,37 @@ function App() {
                     value={form.location}
                     onChange={handleFieldChange}
                   >
-                    {LOCATION_OPTIONS.map((location) => (
+                    {locationOptions.map((location) => (
                       <option key={location} value={location}>
                         {location}
                       </option>
                     ))}
+                    <option value="__new__">+ Create new location</option>
                   </select>
                 </label>
+
+                {form.location === "__new__" ? (
+                  <div className="grid-two grid-two--location">
+                    <label>
+                      <span>New location label</span>
+                      <input
+                        name="newLocation"
+                        type="text"
+                        placeholder="Shelf A, Garage bin, Guest bathroom..."
+                        value={form.newLocation}
+                        onChange={handleFieldChange}
+                      />
+                    </label>
+                    <button
+                      className="secondary-button location-create-button"
+                      type="button"
+                      onClick={handleCreateLocationLabel}
+                      disabled={savingLocation}
+                    >
+                      {savingLocation ? "Adding..." : "Add location"}
+                    </button>
+                  </div>
+                ) : null}
 
                 <div className="grid-two">
                   <label>
@@ -1031,16 +1227,18 @@ function App() {
                   </div>
                 </fieldset>
 
+                {form.quantity === "0" ? (
+                  <div className="feedback">
+                    Quantity `0` will automatically place this item in Shopping List.
+                  </div>
+                ) : null}
+
                 <button
                   className="primary-button primary-button--full"
                   type="submit"
                   disabled={saving}
                 >
-                  {saving
-                    ? "Saving..."
-                    : editingId
-                      ? "Save Changes"
-                      : "Save Item"}
+                  {saving ? "Saving..." : editingId ? "Save Changes" : "Save Item"}
                 </button>
 
                 {editingId ? (

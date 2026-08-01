@@ -6,9 +6,10 @@ A mobile-friendly React + Vite + Supabase app for tracking what is currently at 
 
 - First screen for choosing or creating a household
 - Two shared lists per household: `At Home` and `Shopping List`
-- Standardized location labels to avoid duplicates like `Garage` vs `garage closet`
+- Household-specific location labels with a `Create new location` option
 - Quantity plus unit labels such as `bottles`, `packages`, `kg`, and `lb`
 - Quick `-` and `+` quantity controls for `At Home`
+- Quantity automatically moves an item to `Shopping List` when it reaches `0`
 - Edit, delete, `Finished`, and `Bought` actions
 - Helpful loading, error, and empty states
 - Responsive, tap-friendly layout designed for phones first
@@ -51,6 +52,7 @@ A mobile-friendly React + Vite + Supabase app for tracking what is currently at 
    This creates or updates:
 
    - `public.households`
+   - `public.household_locations`
    - `public.items`
    - `household_id`, `location`, and `quantity_unit` columns
    - grants and row-level security policies for anon access
@@ -71,7 +73,7 @@ npm run build
 
 ## Notes
 
-- The app reads and writes from `public.households` and `public.items`.
+- The app reads and writes from `public.households`, `public.household_locations`, and `public.items`.
 - Existing items are assigned to a default `Shared Home` household when the migration runs.
 - Supabase keys are loaded from Vite environment variables only.
 - If environment variables or schema updates are missing, the UI shows a helpful message instead of crashing.
