@@ -1,0 +1,1143 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  DEFAULT_LOCATION,
+  DEFAULT_QUANTITY_UNIT,
+  HOUSEHOLD_STORAGE_KEY,
+  LOCATION_OPTIONS,
+  QUANTITY_UNIT_OPTIONS,
+  STATUS,
+} from "./constants";
+import { hasSupabaseConfig, supabase } from "./supabase";
+
+const EMPTY_FORM = {
+  name: "",
+  location: DEFAULT_LOCATION,
+  quantity: "",
+  quantityUnit: DEFAULT_QUANTITY_UNIT,
+};
+
+function getFriendlyErrorMessage(message) {
+  if (!message) {
+    return "Something went wrong while syncing with Supabase.";
+  }
+
+  if (message.includes("permission denied for table items")) {
+    return "Supabase connected, but public.items is blocking access. Apply the SQL in supabase/setup.sql so the anon key can read and write items.";
+  }
+
+  if (message.includes("permission denied for table households")) {
+    return "Supabase connected, but public.households is blocking access. Apply the SQL in supabase/setup.sql so the household selector can load and create homes.";
+  }
+
+  if (
+    message.includes('relation "items" does not exist') ||
+    message.includes('relation "households" does not exist')
+  ) {
+    return "Supabase needs the latest tables. Run the SQL in supabase/setup.sql, then refresh the app.";
+  }
+
+  if (
+    message.includes('column "location" does not exist') ||
+    message.includes('column "quantity_unit" does not exist') ||
+    message.includes('column "household_id" does not exist') ||
+    message.includes("Could not find the 'location' column of 'items' in the schema cache") ||
+    message.includes("Could not find the 'quantity_unit' column of 'items' in the schema cache") ||
+    message.includes("Could not find the 'household_id' column of 'items' in the schema cache")
+  ) {
+    return "Supabase is missing the latest household and item columns. Re-run supabase/setup.sql, then refresh the app.";
+  }
+
+  return message;
+}
+
+function normalizeQuantityInput(value) {
+  if (value === "") {
+    return "";
+  }
+
+  return value.replace(/[^\d]/g, "");
+}
+
+function getQuantityValue(quantity) {
+  const parsed = Number.parseInt(quantity ?? "0", 10);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function getQuantityLabel(item) {
+  if (!item.quantity) {
+    return "Quantity not set";
+  }
+
+  return `${item.quantity} ${item.quantity_unit || DEFAULT_QUANTITY_UNIT}`;
+}
+
+function getInitialHouseholdId() {
+  if (typeof window === "undefined") {
+    return "";
+  }
+
+  return window.localStorage.getItem(HOUSEHOLD_STORAGE_KEY) ?? "";
+}
+
+function App() {
+  const [items, setItems] = useState([]);
+  const [households, setHouseholds] = useState([]);
+  const [selectedHouseholdId, setSelectedHouseholdId] = useState(getInitialHouseholdId);
+  const [newHouseholdName, setNewHouseholdName] = useState("");
+  const [editingHouseholdId, setEditingHouseholdId] = useState(null);
+  const [editingHouseholdName, setEditingHouseholdName] = useState("");
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [destination, setDestination] = useState(STATUS.INVENTORY);
+  const [editingId, setEditingId] = useState(null);
+  const [loadingHouseholds, setLoadingHouseholds] = useState(true);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [creatingHousehold, setCreatingHousehold] = useState(false);
+  const [savingHousehold, setSavingHousehold] = useState(false);
+  const [deletingHouseholdId, setDeletingHouseholdId] = useState(null);
+  const [activeItemId, setActiveItemId] = useState(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeView, setActiveView] = useState(STATUS.INVENTORY);
+  const [error, setError] = useState("");
+
+  const selectedHousehold = useMemo(
+    () =>
+      households.find((household) => String(household.id) === String(selectedHouseholdId)) ??
+      null,
+    [households, selectedHouseholdId],
+  );
+
+  const filteredItems = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+
+    if (!query) {
+      return items;
+    }
+
+    return items.filter((item) =>
+      [item.name, item.location, item.quantity, item.quantity_unit]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(query)),
+    );
+  }, [items, searchQuery]);
+
+  const inventoryItems = useMemo(
+    () => filteredItems.filter((item) => item.status === STATUS.INVENTORY),
+    [filteredItems],
+  );
+
+  const shoppingItems = useMemo(
+    () => filteredItems.filter((item) => item.status === STATUS.SHOPPING),
+    [filteredItems],
+  );
+
+  const visibleItems =
+    activeView === STATUS.INVENTORY ? inventoryItems : shoppingItems;
+
+  useEffect(() => {
+    let ignore = false;
+
+    async function loadHouseholds() {
+      if (!hasSupabaseConfig) {
+        setError(
+          "Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Add both environment variables to start syncing household items.",
+        );
+        setLoadingHouseholds(false);
+        return;
+      }
+
+      setLoadingHouseholds(true);
+      setError("");
+
+      const { data, error: fetchError } = await supabase
+        .from("households")
+        .select("id, name, created_at")
+        .order("name", { ascending: true });
+
+      if (ignore) {
+        return;
+      }
+
+      if (fetchError) {
+        setError(getFriendlyErrorMessage(fetchError.message));
+        setHouseholds([]);
+        setLoadingHouseholds(false);
+        return;
+      }
+
+      const nextHouseholds = data ?? [];
+      setHouseholds(nextHouseholds);
+
+      if (nextHouseholds.length > 0) {
+        const storedId = getInitialHouseholdId();
+        const validStored = nextHouseholds.some(
+          (household) => String(household.id) === String(storedId),
+        );
+
+        if (!validStored && !selectedHouseholdId) {
+          const fallbackId = String(nextHouseholds[0].id);
+          setSelectedHouseholdId(fallbackId);
+          window.localStorage.setItem(HOUSEHOLD_STORAGE_KEY, fallbackId);
+        }
+      }
+
+      setLoadingHouseholds(false);
+    }
+
+    loadHouseholds();
+
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+
+    async function loadItems() {
+      if (!hasSupabaseConfig || !selectedHouseholdId) {
+        setItems([]);
+        setLoadingItems(false);
+        return;
+      }
+
+      setLoadingItems(true);
+      setError("");
+
+      const { data, error: fetchError } = await supabase
+        .from("items")
+        .select(
+          "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+        )
+        .eq("household_id", selectedHouseholdId)
+        .order("created_at", { ascending: false });
+
+      if (ignore) {
+        return;
+      }
+
+      if (fetchError) {
+        setError(getFriendlyErrorMessage(fetchError.message));
+        setItems([]);
+      } else {
+        setItems(data ?? []);
+      }
+
+      setLoadingItems(false);
+    }
+
+    loadItems();
+
+    return () => {
+      ignore = true;
+    };
+  }, [selectedHouseholdId]);
+
+  useEffect(() => {
+    if (!sheetOpen) {
+      return undefined;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [sheetOpen]);
+
+  function persistHouseholdSelection(householdId) {
+    const nextId = String(householdId);
+    setSelectedHouseholdId(nextId);
+    window.localStorage.setItem(HOUSEHOLD_STORAGE_KEY, nextId);
+    setItems([]);
+    setEditingId(null);
+    setSheetOpen(false);
+  }
+
+  function returnToHouseholdChooser() {
+    setSelectedHouseholdId("");
+    setItems([]);
+    setSearchQuery("");
+    setEditingId(null);
+    setEditingHouseholdId(null);
+    setEditingHouseholdName("");
+    setSheetOpen(false);
+    window.localStorage.removeItem(HOUSEHOLD_STORAGE_KEY);
+  }
+
+  function startHouseholdEdit(household) {
+    setEditingHouseholdId(household.id);
+    setEditingHouseholdName(household.name);
+  }
+
+  function cancelHouseholdEdit() {
+    setEditingHouseholdId(null);
+    setEditingHouseholdName("");
+  }
+
+  function handleFieldChange(event) {
+    const { name, value } = event.target;
+    setForm((current) => ({
+      ...current,
+      [name]: name === "quantity" ? normalizeQuantityInput(value) : value,
+    }));
+  }
+
+  function closeSheet() {
+    setSheetOpen(false);
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setDestination(STATUS.INVENTORY);
+  }
+
+  function openAddSheet(status = activeView) {
+    setForm(EMPTY_FORM);
+    setDestination(status);
+    setEditingId(null);
+    setSheetOpen(true);
+  }
+
+  async function handleCreateHousehold(event) {
+    event.preventDefault();
+
+    const trimmedName = newHouseholdName.trim();
+    if (!trimmedName) {
+      setError("Household name is required.");
+      return;
+    }
+
+    setCreatingHousehold(true);
+    setError("");
+
+    const { data, error: createError } = await supabase
+      .from("households")
+      .insert({ name: trimmedName })
+      .select("id, name, created_at")
+      .single();
+
+    if (createError) {
+      setCreatingHousehold(false);
+      setError(getFriendlyErrorMessage(createError.message));
+      return;
+    }
+
+    const nextHouseholds = [...households, data].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+
+    setHouseholds(nextHouseholds);
+    setNewHouseholdName("");
+    persistHouseholdSelection(data.id);
+    setCreatingHousehold(false);
+  }
+
+  async function handleSaveHouseholdName(event) {
+    event.preventDefault();
+
+    const trimmedName = editingHouseholdName.trim();
+    if (!trimmedName || !editingHouseholdId) {
+      setError("Household name is required.");
+      return;
+    }
+
+    setSavingHousehold(true);
+    setError("");
+
+    const { data, error: updateError } = await supabase
+      .from("households")
+      .update({ name: trimmedName })
+      .eq("id", editingHouseholdId)
+      .select("id, name, created_at")
+      .single();
+
+    if (updateError) {
+      setSavingHousehold(false);
+      setError(getFriendlyErrorMessage(updateError.message));
+      return;
+    }
+
+    setHouseholds((current) =>
+      current
+        .map((household) =>
+          household.id === editingHouseholdId ? data : household,
+        )
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    );
+
+    cancelHouseholdEdit();
+    setSavingHousehold(false);
+  }
+
+  async function deleteHousehold(householdId) {
+    if (!householdId) {
+      return;
+    }
+
+    setDeletingHouseholdId(householdId);
+    setError("");
+
+    const { error: deleteError } = await supabase
+      .from("households")
+      .delete()
+      .eq("id", householdId);
+
+    if (deleteError) {
+      setDeletingHouseholdId(null);
+      setError(getFriendlyErrorMessage(deleteError.message));
+      return;
+    }
+
+    const nextHouseholds = households.filter(
+      (household) => household.id !== householdId,
+    );
+    setHouseholds(nextHouseholds);
+    cancelHouseholdEdit();
+    setDeletingHouseholdId(null);
+
+    if (String(selectedHouseholdId) === String(householdId)) {
+      if (nextHouseholds.length > 0) {
+        persistHouseholdSelection(nextHouseholds[0].id);
+      } else {
+        returnToHouseholdChooser();
+      }
+    }
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+
+    const trimmedName = form.name.trim();
+    if (!trimmedName) {
+      setError("Item name is required.");
+      return;
+    }
+
+    if (!selectedHouseholdId) {
+      setError("Choose a household before adding items.");
+      return;
+    }
+
+    if (!hasSupabaseConfig) {
+      setError(
+        "Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+      );
+      return;
+    }
+
+    setSaving(true);
+    setError("");
+
+    const payload = {
+      household_id: selectedHouseholdId,
+      name: trimmedName,
+      location: form.location,
+      quantity: form.quantity.trim() || null,
+      quantity_unit: form.quantityUnit,
+      status: destination,
+    };
+
+    const query = editingId
+      ? supabase
+          .from("items")
+          .update(payload)
+          .eq("id", editingId)
+          .select(
+            "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+          )
+          .single()
+      : supabase
+          .from("items")
+          .insert(payload)
+          .select(
+            "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+          )
+          .single();
+
+    const { data, error: submitError } = await query;
+
+    if (submitError) {
+      setError(getFriendlyErrorMessage(submitError.message));
+      setSaving(false);
+      return;
+    }
+
+    setItems((current) => {
+      if (editingId) {
+        return current.map((item) => (item.id === editingId ? data : item));
+      }
+
+      return [data, ...current];
+    });
+
+    closeSheet();
+    setSaving(false);
+  }
+
+  function startEditing(item) {
+    setForm({
+      name: item.name,
+      location: item.location || DEFAULT_LOCATION,
+      quantity: item.quantity ?? "",
+      quantityUnit: item.quantity_unit || DEFAULT_QUANTITY_UNIT,
+    });
+    setDestination(item.status);
+    setEditingId(item.id);
+    setSheetOpen(true);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function updateItem(itemId, patch) {
+    const { data, error: updateError } = await supabase
+      .from("items")
+      .update(patch)
+      .eq("id", itemId)
+      .select(
+        "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+      )
+      .single();
+
+    if (updateError) {
+      throw updateError;
+    }
+
+    setItems((current) =>
+      current.map((entry) => (entry.id === itemId ? data : entry)),
+    );
+  }
+
+  async function updateStatus(item, nextStatus) {
+    if (!hasSupabaseConfig) {
+      setError(
+        "Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+      );
+      return;
+    }
+
+    setActiveItemId(item.id);
+    setError("");
+
+    try {
+      await updateItem(item.id, { status: nextStatus });
+    } catch (updateError) {
+      setError(getFriendlyErrorMessage(updateError.message));
+    }
+
+    setActiveItemId(null);
+  }
+
+  async function adjustQuantity(item, delta) {
+    if (!hasSupabaseConfig) {
+      setError(
+        "Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+      );
+      return;
+    }
+
+    const nextQuantity = Math.max(0, getQuantityValue(item.quantity) + delta);
+
+    setActiveItemId(item.id);
+    setError("");
+
+    try {
+      await updateItem(item.id, { quantity: String(nextQuantity) });
+    } catch (updateError) {
+      setError(getFriendlyErrorMessage(updateError.message));
+    }
+
+    setActiveItemId(null);
+  }
+
+  async function deleteItem(itemId) {
+    if (!hasSupabaseConfig) {
+      setError(
+        "Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+      );
+      return;
+    }
+
+    setActiveItemId(itemId);
+    setError("");
+
+    const previousItems = items;
+    setItems((current) => current.filter((item) => item.id !== itemId));
+
+    if (editingId === itemId) {
+      closeSheet();
+    }
+
+    const { error: deleteError } = await supabase
+      .from("items")
+      .delete()
+      .eq("id", itemId);
+
+    if (deleteError) {
+      setItems(previousItems);
+      setError(getFriendlyErrorMessage(deleteError.message));
+    }
+
+    setActiveItemId(null);
+  }
+
+  if (!selectedHousehold) {
+    return (
+      <div className="app-shell app-shell--centered">
+        <main className="app-card app-card--narrow">
+          <section className="hero hero--welcome">
+            <div className="brand-orb">H</div>
+            <p className="eyebrow">Choose Your Home</p>
+            <h1>Pick the right household.</h1>
+            <p className="hero-copy">
+              Open an existing space or create one in a few seconds so the right
+              people see the right inventory.
+            </p>
+          </section>
+
+          {error ? <div className="feedback error">{error}</div> : null}
+          {loadingHouseholds ? (
+            <div className="feedback">Loading households...</div>
+          ) : null}
+
+          <section className="household-grid">
+            <section className="surface-card">
+              <div className="section-heading">
+                <div>
+                  <p className="section-kicker">Existing Households</p>
+                  <h2>Pick your home</h2>
+                </div>
+                <span className="count-pill">{households.length}</span>
+              </div>
+
+              {households.length === 0 && !loadingHouseholds ? (
+                <div className="empty-state">
+                  <h3>No households yet</h3>
+                  <p>Create the first one below to get everyone started.</p>
+                </div>
+              ) : (
+                <div className="household-list">
+                  {households.map((household) => (
+                    <div
+                      key={household.id}
+                      className="household-option household-option--card"
+                    >
+                      <button
+                        className="household-option__main"
+                        type="button"
+                        onClick={() => persistHouseholdSelection(household.id)}
+                      >
+                        <span>
+                          <strong>{household.name}</strong>
+                          <small>Open household</small>
+                        </span>
+                        <b>Open</b>
+                      </button>
+                      <div className="household-option__actions">
+                        <button
+                          className="mini-action-button"
+                          type="button"
+                          onClick={() => startHouseholdEdit(household)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          className="mini-action-button mini-action-button--danger"
+                          type="button"
+                          onClick={() => deleteHousehold(household.id)}
+                          disabled={deletingHouseholdId === household.id}
+                        >
+                          {deletingHouseholdId === household.id ? "Deleting..." : "Delete"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="surface-card">
+              <div className="section-heading">
+                <div>
+                  <p className="section-kicker">Create Household</p>
+                  <h2>Start a new one</h2>
+                </div>
+              </div>
+
+              <form className="sheet-form" onSubmit={handleCreateHousehold}>
+                <label>
+                  <span>Household name</span>
+                  <input
+                    name="householdName"
+                    type="text"
+                    placeholder="The Garcias, Apartment 4B, Lake House..."
+                    value={newHouseholdName}
+                    onChange={(event) => setNewHouseholdName(event.target.value)}
+                  />
+                </label>
+
+                <button
+                  className="primary-button primary-button--full"
+                  type="submit"
+                  disabled={creatingHousehold}
+                >
+                  {creatingHousehold ? "Creating..." : "Create household"}
+                </button>
+              </form>
+
+              {editingHouseholdId ? (
+                <form className="sheet-form household-edit-form" onSubmit={handleSaveHouseholdName}>
+                  <div className="section-heading section-heading--compact">
+                    <div>
+                      <p className="section-kicker">Edit Household</p>
+                      <h2>Rename household</h2>
+                    </div>
+                    <button
+                      className="icon-button"
+                      type="button"
+                      onClick={cancelHouseholdEdit}
+                      aria-label="Cancel household edit"
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <label>
+                    <span>Household name</span>
+                    <input
+                      name="editingHouseholdName"
+                      type="text"
+                      value={editingHouseholdName}
+                      onChange={(event) => setEditingHouseholdName(event.target.value)}
+                    />
+                  </label>
+
+                  <button
+                    className="primary-button primary-button--full"
+                    type="submit"
+                    disabled={savingHousehold}
+                  >
+                    {savingHousehold ? "Saving..." : "Save household name"}
+                  </button>
+                </form>
+              ) : null}
+            </section>
+          </section>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <main className="app-card">
+        <section className="hero hero--dashboard">
+          <div>
+            <p className="eyebrow">Shared Household Tracker</p>
+            <h1>Keep {selectedHousehold.name} stocked without overthinking it.</h1>
+            <p className="hero-copy">
+              Keep daily essentials visible, move things between home and shopping
+              fast, and give everyone one place to check.
+            </p>
+            <div className="hero-badges">
+              <span>{items.filter((item) => item.status === STATUS.INVENTORY).length} at home</span>
+              <span>{items.filter((item) => item.status === STATUS.SHOPPING).length} to buy</span>
+            </div>
+          </div>
+
+          <div className="hero-tools">
+            <label className="household-switcher">
+              <span>Household</span>
+              <select
+                value={selectedHouseholdId}
+                onChange={(event) => persistHouseholdSelection(event.target.value)}
+              >
+                {households.map((household) => (
+                  <option key={household.id} value={household.id}>
+                    {household.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="hero-actions">
+              <button
+                className="header-button"
+                type="button"
+                onClick={() => startHouseholdEdit(selectedHousehold)}
+              >
+                Rename
+              </button>
+              <button
+                className="header-button"
+                type="button"
+                onClick={returnToHouseholdChooser}
+              >
+                Change
+              </button>
+              <button
+                className="floating-mini-button"
+                type="button"
+                onClick={() => openAddSheet(activeView)}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {editingHouseholdId ? (
+          <section className="surface-card household-inline-editor">
+            <div className="section-heading section-heading--compact">
+              <div>
+                <p className="section-kicker">Edit Household</p>
+                <h2>Update household details</h2>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={cancelHouseholdEdit}
+                aria-label="Close household editor"
+              >
+                ×
+              </button>
+            </div>
+
+            <form className="sheet-form" onSubmit={handleSaveHouseholdName}>
+              <label>
+                <span>Household name</span>
+                <input
+                  name="editingHouseholdName"
+                  type="text"
+                  value={editingHouseholdName}
+                  onChange={(event) => setEditingHouseholdName(event.target.value)}
+                />
+              </label>
+
+              <div className="grid-two">
+                <button
+                  className="primary-button primary-button--full"
+                  type="submit"
+                  disabled={savingHousehold}
+                >
+                  {savingHousehold ? "Saving..." : "Save household name"}
+                </button>
+                <button
+                  className="danger-button"
+                  type="button"
+                  onClick={() => deleteHousehold(editingHouseholdId)}
+                  disabled={deletingHouseholdId === editingHouseholdId}
+                >
+                  {deletingHouseholdId === editingHouseholdId ? "Deleting..." : "Delete household"}
+                </button>
+              </div>
+            </form>
+          </section>
+        ) : null}
+
+        <section className="toolbar-card">
+          <div className="search-shell">
+            <input
+              aria-label="Search items"
+              className="search-input"
+              type="text"
+              placeholder="Search milk, soap, towels..."
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+          </div>
+
+          <div className="sticky-tabs">
+            <button
+              className={activeView === STATUS.INVENTORY ? "tab-button is-active" : "tab-button"}
+              type="button"
+              onClick={() => setActiveView(STATUS.INVENTORY)}
+            >
+              At Home
+            </button>
+            <button
+              className={activeView === STATUS.SHOPPING ? "tab-button is-active" : "tab-button"}
+              type="button"
+              onClick={() => setActiveView(STATUS.SHOPPING)}
+            >
+              Shopping List
+            </button>
+          </div>
+        </section>
+
+        {error ? <div className="feedback error">{error}</div> : null}
+        {loadingItems ? (
+          <div className="loading-stack">
+            <div className="skeleton-card"></div>
+            <div className="skeleton-card"></div>
+            <div className="skeleton-card skeleton-card--short"></div>
+          </div>
+        ) : (
+          <section className="list-column">
+            {visibleItems.length === 0 ? (
+              <div className="empty-state empty-state--large">
+                <div className="empty-state__icon">⌂</div>
+                <h3>
+                  {activeView === STATUS.INVENTORY
+                    ? "Nothing at home yet"
+                    : "Shopping list is clear"}
+                </h3>
+                <p>
+                  {activeView === STATUS.INVENTORY
+                    ? "Add your first item so everyone knows what is already stocked."
+                    : "You are all caught up. Add something new or move an item over when it runs out."}
+                </p>
+                <button
+                  className="primary-button"
+                  type="button"
+                  onClick={() => openAddSheet(activeView)}
+                >
+                  {activeView === STATUS.INVENTORY ? "Add First Item" : "Add Shopping Item"}
+                </button>
+              </div>
+            ) : (
+              <div className="item-list item-list--single">
+                {visibleItems.map((item) => (
+                  <ItemCard
+                    key={item.id}
+                    item={item}
+                    isInventory={activeView === STATUS.INVENTORY}
+                    isBusy={activeItemId === item.id}
+                    isEditing={editingId === item.id}
+                    onAdjustQuantity={adjustQuantity}
+                    onEdit={startEditing}
+                    onDelete={deleteItem}
+                    onStatusChange={updateStatus}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        <button
+          className="floating-cta"
+          type="button"
+          onClick={() => openAddSheet(activeView)}
+        >
+          + Add Item
+        </button>
+
+        {sheetOpen ? (
+          <div className="sheet-overlay" onClick={closeSheet} role="presentation">
+            <section
+              className="bottom-sheet"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="sheet-handle"></div>
+              <div className="section-heading section-heading--sheet">
+                <div>
+                  <p className="section-kicker">
+                    {editingId ? "Edit item" : "Add item"}
+                  </p>
+                  <h2>{editingId ? "Update this entry" : "Quick add"}</h2>
+                </div>
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={closeSheet}
+                  aria-label="Close"
+                >
+                  ×
+                </button>
+              </div>
+
+              <form className="sheet-form" onSubmit={handleSubmit}>
+                <label>
+                  <span>Name</span>
+                  <input
+                    name="name"
+                    type="text"
+                    placeholder="Milk, bananas, dish soap..."
+                    value={form.name}
+                    onChange={handleFieldChange}
+                  />
+                </label>
+
+                <label>
+                  <span>Location</span>
+                  <select
+                    name="location"
+                    value={form.location}
+                    onChange={handleFieldChange}
+                  >
+                    {LOCATION_OPTIONS.map((location) => (
+                      <option key={location} value={location}>
+                        {location}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="grid-two">
+                  <label>
+                    <span>Quantity</span>
+                    <input
+                      name="quantity"
+                      type="number"
+                      min="0"
+                      inputMode="numeric"
+                      placeholder="Optional"
+                      value={form.quantity}
+                      onChange={handleFieldChange}
+                    />
+                  </label>
+
+                  <label>
+                    <span>Unit</span>
+                    <select
+                      name="quantityUnit"
+                      value={form.quantityUnit}
+                      onChange={handleFieldChange}
+                    >
+                      {QUANTITY_UNIT_OPTIONS.map((unit) => (
+                        <option key={unit} value={unit}>
+                          {unit}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <fieldset className="destination-picker">
+                  <legend>Add to</legend>
+                  <div className="sticky-tabs sticky-tabs--sheet">
+                    <button
+                      type="button"
+                      className={
+                        destination === STATUS.INVENTORY
+                          ? "tab-button is-active"
+                          : "tab-button"
+                      }
+                      onClick={() => setDestination(STATUS.INVENTORY)}
+                    >
+                      At Home
+                    </button>
+                    <button
+                      type="button"
+                      className={
+                        destination === STATUS.SHOPPING
+                          ? "tab-button is-active"
+                          : "tab-button"
+                      }
+                      onClick={() => setDestination(STATUS.SHOPPING)}
+                    >
+                      Shopping List
+                    </button>
+                  </div>
+                </fieldset>
+
+                <button
+                  className="primary-button primary-button--full"
+                  type="submit"
+                  disabled={saving}
+                >
+                  {saving
+                    ? "Saving..."
+                    : editingId
+                      ? "Save Changes"
+                      : "Save Item"}
+                </button>
+
+                {editingId ? (
+                  <button
+                    className="danger-button"
+                    type="button"
+                    onClick={() => deleteItem(editingId)}
+                    disabled={activeItemId === editingId}
+                  >
+                    Delete Item
+                  </button>
+                ) : null}
+              </form>
+            </section>
+          </div>
+        ) : null}
+      </main>
+    </div>
+  );
+}
+
+function ItemCard({
+  item,
+  isInventory,
+  isBusy,
+  isEditing,
+  onAdjustQuantity,
+  onEdit,
+  onDelete,
+  onStatusChange,
+}) {
+  return (
+    <article className={`item-card item-card--modern ${isInventory ? "" : "item-card--shopping"}`}>
+      <div className="item-title-row">
+        <h3>{item.name}</h3>
+        <span className="soft-tag">{item.location || DEFAULT_LOCATION}</span>
+      </div>
+
+      <p>{getQuantityLabel(item)}</p>
+
+      {isInventory ? (
+        <div className="qty-card">
+          <span>Adjust quantity</span>
+          <div className="stepper">
+            <button
+              type="button"
+              onClick={() => onAdjustQuantity(item, -1)}
+              disabled={isBusy}
+            >
+              -
+            </button>
+            <strong>{getQuantityValue(item.quantity)}</strong>
+            <em>{item.quantity_unit || DEFAULT_QUANTITY_UNIT}</em>
+            <button
+              type="button"
+              onClick={() => onAdjustQuantity(item, 1)}
+              disabled={isBusy}
+            >
+              +
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="action-row">
+        <button
+          className="primary-button action-button"
+          type="button"
+          onClick={() =>
+            onStatusChange(
+              item,
+              isInventory ? STATUS.SHOPPING : STATUS.INVENTORY,
+            )
+          }
+          disabled={isBusy}
+        >
+          {isBusy ? "Working..." : isInventory ? "Finished" : "Bought"}
+        </button>
+        <button
+          className="secondary-button action-button"
+          type="button"
+          onClick={() => onEdit(item)}
+          disabled={isBusy || isEditing}
+        >
+          {isEditing ? "Editing" : "Edit"}
+        </button>
+        <button
+          className="ghost-button action-button"
+          type="button"
+          onClick={() => onDelete(item.id)}
+          disabled={isBusy}
+        >
+          Delete
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export default App;
