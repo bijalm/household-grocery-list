@@ -10,6 +10,7 @@ import { hasSupabaseConfig, supabase } from "./supabase";
 
 const EMPTY_FORM = {
   name: "",
+  locations: [DEFAULT_LOCATION],
   location: DEFAULT_LOCATION,
   newLocation: "",
   quantity: "",
@@ -43,6 +44,7 @@ function getFriendlyErrorMessage(message) {
 
   if (
     message.includes("Could not find the 'location' column of 'items' in the schema cache") ||
+    message.includes("Could not find the 'locations' column of 'items' in the schema cache") ||
     message.includes("Could not find the 'quantity_unit' column of 'items' in the schema cache") ||
     message.includes("Could not find the 'household_id' column of 'items' in the schema cache") ||
     message.includes("Could not find the 'label' column of 'household_locations' in the schema cache")
@@ -76,6 +78,18 @@ function getQuantityLabel(item) {
   }
 
   return `${item.quantity} ${item.quantity_unit || DEFAULT_QUANTITY_UNIT}`;
+}
+
+function getItemLocations(item) {
+  if (Array.isArray(item.locations) && item.locations.length > 0) {
+    return item.locations.filter(Boolean);
+  }
+
+  if (item.location) {
+    return [item.location];
+  }
+
+  return [DEFAULT_LOCATION];
 }
 
 function getInitialHouseholdId() {
@@ -129,7 +143,7 @@ function App() {
     }
 
     return items.filter((item) =>
-      [item.name, item.location, item.quantity, item.quantity_unit]
+      [item.name, ...getItemLocations(item), item.quantity, item.quantity_unit]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query)),
     );
@@ -243,6 +257,10 @@ function App() {
       setLocationOptions(labels);
       setForm((current) => ({
         ...current,
+        locations:
+          Array.isArray(current.locations) && current.locations.length > 0
+            ? current.locations.filter((location) => labels.includes(location))
+            : [labels[0] ?? DEFAULT_LOCATION],
         location:
           current.location && current.location !== "__new__" && labels.includes(current.location)
             ? current.location
@@ -273,7 +291,7 @@ function App() {
       const { data, error: fetchError } = await supabase
         .from("items")
         .select(
-          "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+          "id, household_id, name, location, locations, quantity, quantity_unit, status, created_at",
         )
         .eq("household_id", selectedHouseholdId)
         .order("created_at", { ascending: false });
@@ -353,11 +371,27 @@ function App() {
     }));
   }
 
+  function toggleLocationSelection(location) {
+    setForm((current) => {
+      const selectedLocations = current.locations ?? [];
+      const exists = selectedLocations.includes(location);
+      const nextLocations = exists
+        ? selectedLocations.filter((entry) => entry !== location)
+        : [...selectedLocations, location];
+
+      return {
+        ...current,
+        locations: nextLocations,
+      };
+    });
+  }
+
   function closeSheet() {
     setSheetOpen(false);
     setEditingId(null);
     setForm({
       ...EMPTY_FORM,
+      locations: [locationOptions[0] ?? DEFAULT_LOCATION],
       location: locationOptions[0] ?? DEFAULT_LOCATION,
     });
     setDestination(STATUS.INVENTORY);
@@ -366,6 +400,7 @@ function App() {
   function openAddSheet(status = activeView) {
     setForm({
       ...EMPTY_FORM,
+      locations: [locationOptions[0] ?? DEFAULT_LOCATION],
       location: locationOptions[0] ?? DEFAULT_LOCATION,
     });
     setDestination(status);
@@ -427,7 +462,9 @@ function App() {
       const createdLabel = await ensureLocationLabel(form.newLocation);
       setForm((current) => ({
         ...current,
-        location: createdLabel,
+        locations: current.locations.includes(createdLabel)
+          ? current.locations
+          : [...current.locations, createdLabel],
         newLocation: "",
       }));
     } catch (locationError) {
@@ -581,15 +618,10 @@ function App() {
     setSaving(true);
     setError("");
 
-    let resolvedLocation = form.location || locationOptions[0] || DEFAULT_LOCATION;
-
-    try {
-      if (form.location === "__new__") {
-        resolvedLocation = await ensureLocationLabel(form.newLocation);
-      }
-    } catch (locationError) {
+    const cleanedLocations = (Array.isArray(form.locations) ? form.locations : []).filter(Boolean);
+    if (cleanedLocations.length === 0) {
       setSaving(false);
-      setError(getFriendlyErrorMessage(locationError.message));
+      setError("Select at least one location for this item.");
       return;
     }
 
@@ -597,7 +629,8 @@ function App() {
     const payload = {
       household_id: selectedHouseholdId,
       name: trimmedName,
-      location: resolvedLocation,
+      location: cleanedLocations[0],
+      locations: cleanedLocations,
       quantity: normalizedQuantity,
       quantity_unit: form.quantityUnit,
       status: normalizedQuantity === "0" ? STATUS.SHOPPING : destination,
@@ -609,14 +642,14 @@ function App() {
           .update(payload)
           .eq("id", editingId)
           .select(
-            "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+            "id, household_id, name, location, locations, quantity, quantity_unit, status, created_at",
           )
           .single()
       : supabase
           .from("items")
           .insert(payload)
           .select(
-            "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+            "id, household_id, name, location, locations, quantity, quantity_unit, status, created_at",
           )
           .single();
 
@@ -645,13 +678,12 @@ function App() {
   }
 
   function startEditing(item) {
-    const locationMatch = locationOptions.find(
-      (option) => option.toLowerCase() === String(item.location || "").toLowerCase(),
-    );
+    const itemLocations = getItemLocations(item);
 
     setForm({
       name: item.name,
-      location: locationMatch ?? item.location ?? locationOptions[0] ?? DEFAULT_LOCATION,
+      locations: itemLocations,
+      location: itemLocations[0] ?? locationOptions[0] ?? DEFAULT_LOCATION,
       newLocation: "",
       quantity: item.quantity ?? "",
       quantityUnit: item.quantity_unit || DEFAULT_QUANTITY_UNIT,
@@ -668,7 +700,7 @@ function App() {
       .update(patch)
       .eq("id", itemId)
       .select(
-        "id, household_id, name, location, quantity, quantity_unit, status, created_at",
+        "id, household_id, name, location, locations, quantity, quantity_unit, status, created_at",
       )
       .single();
 
@@ -1130,23 +1162,24 @@ function App() {
                   />
                 </label>
 
-                <label>
-                  <span>Location</span>
-                  <select
-                    name="location"
-                    value={form.location}
-                    onChange={handleFieldChange}
-                  >
+                <div className="sheet-form__section">
+                  <span>Locations</span>
+                  <div className="location-chip-grid">
                     {locationOptions.map((location) => (
-                      <option key={location} value={location}>
+                      <button
+                        key={location}
+                        className={
+                          form.locations.includes(location)
+                            ? "location-chip is-selected"
+                            : "location-chip"
+                        }
+                        type="button"
+                        onClick={() => toggleLocationSelection(location)}
+                      >
                         {location}
-                      </option>
+                      </button>
                     ))}
-                    <option value="__new__">+ Create new location</option>
-                  </select>
-                </label>
-
-                {form.location === "__new__" ? (
+                  </div>
                   <div className="grid-two grid-two--location">
                     <label>
                       <span>New location label</span>
@@ -1167,7 +1200,7 @@ function App() {
                       {savingLocation ? "Adding..." : "Add location"}
                     </button>
                   </div>
-                ) : null}
+                </div>
 
                 <div className="grid-two">
                   <label>
@@ -1274,7 +1307,13 @@ function ItemCard({
     <article className={`item-card item-card--modern ${isInventory ? "" : "item-card--shopping"}`}>
       <div className="item-title-row">
         <h3>{item.name}</h3>
-        <span className="soft-tag">{item.location || DEFAULT_LOCATION}</span>
+        <div className="soft-tag-list">
+          {getItemLocations(item).map((location) => (
+            <span key={location} className="soft-tag">
+              {location}
+            </span>
+          ))}
+        </div>
       </div>
 
       <p>{getQuantityLabel(item)}</p>

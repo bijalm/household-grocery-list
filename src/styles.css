@@ -366,6 +366,13 @@ button {
   font-size: 0.8rem;
 }
 
+.soft-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.45rem;
+}
+
 .qty-card {
   margin-top: 0.9rem;
   padding: 0.85rem 0.95rem;
@@ -420,6 +427,34 @@ button {
 
 .location-create-button {
   width: 100%;
+}
+
+.sheet-form__section {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.location-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.location-chip {
+  min-height: 2.7rem;
+  padding: 0.7rem 1rem;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(245, 227, 255, 0.95);
+  color: #753c90;
+  font-weight: 800;
+  box-shadow: inset 0 0 0 1px rgba(191, 151, 216, 0.22);
+}
+
+.location-chip.is-selected {
+  background: linear-gradient(135deg, #e76bc7 0%, #9a73ff 100%);
+  color: white;
+  box-shadow: 0 12px 20px rgba(163, 87, 200, 0.2);
 }
 
 .primary-button,

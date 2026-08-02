@@ -7,6 +7,7 @@ A mobile-friendly React + Vite + Supabase app for tracking what is currently at 
 - First screen for choosing or creating a household
 - Two shared lists per household: `At Home` and `Shopping List`
 - Household-specific location labels with a `Create new location` option
+- Items can belong to multiple locations at once
 - Quantity plus unit labels such as `bottles`, `packages`, `kg`, and `lb`
 - Quick `-` and `+` quantity controls for `At Home`
 - Quantity automatically moves an item to `Shopping List` when it reaches `0`
@@ -54,7 +55,7 @@ A mobile-friendly React + Vite + Supabase app for tracking what is currently at 
    - `public.households`
    - `public.household_locations`
    - `public.items`
-   - `household_id`, `location`, and `quantity_unit` columns
+   - `household_id`, `location`, `locations`, and `quantity_unit` columns
    - grants and row-level security policies for anon access
 
 5. Start the app:

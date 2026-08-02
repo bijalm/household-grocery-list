@@ -23,6 +23,7 @@ create table if not exists public.items (
   household_id bigint references public.households (id) on delete cascade,
   name text not null,
   location text not null default 'Kitchen',
+  locations text[] not null default array['Kitchen'],
   quantity text,
   quantity_unit text not null default 'pcs',
   status text not null default 'inventory' check (status in ('inventory', 'shopping')),
@@ -31,9 +32,24 @@ create table if not exists public.items (
 
 alter table public.items add column if not exists household_id bigint;
 alter table public.items add column if not exists location text not null default 'Kitchen';
+alter table public.items add column if not exists locations text[] not null default array['Kitchen'];
 alter table public.items add column if not exists quantity_unit text not null default 'pcs';
 alter table public.items alter column location set default 'Kitchen';
+alter table public.items alter column locations set default array['Kitchen'];
 alter table public.items alter column quantity_unit set default 'pcs';
+
+update public.items
+set locations = case
+  when location is not null and btrim(location) <> '' then array[location]
+  else array['Kitchen']
+end
+where locations is null
+   or coalesce(array_length(locations, 1), 0) = 0;
+
+update public.items
+set location = locations[1]
+where locations is not null
+  and coalesce(array_length(locations, 1), 0) > 0;
 
 do $$
 declare
@@ -78,6 +94,13 @@ insert into public.household_locations (household_id, label)
 select household_id, location
 from public.items
 where location is not null and btrim(location) <> ''
+on conflict (household_id, label) do nothing;
+
+insert into public.household_locations (household_id, label)
+select distinct items.household_id, unnest(items.locations)
+from public.items
+where items.locations is not null
+  and coalesce(array_length(items.locations, 1), 0) > 0
 on conflict (household_id, label) do nothing;
 
 alter table public.households enable row level security;
