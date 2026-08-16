@@ -104,14 +104,50 @@ function getResolvedStatus(quantity, currentStatus) {
   return quantity === "0" ? STATUS.SHOPPING : currentStatus;
 }
 
+function dedupeLocations(locations) {
+  return [...new Set((locations ?? []).filter(Boolean))];
+}
+
+function replaceItemLocationLabel(item, previousLabel, nextLabel) {
+  const nextLocations = dedupeLocations(
+    getItemLocations(item).map((location) =>
+      location === previousLabel ? nextLabel : location,
+    ),
+  );
+
+  return {
+    location: nextLocations[0] ?? nextLabel,
+    locations: nextLocations,
+  };
+}
+
+function removeItemLocationLabel(item, labelToRemove, fallbackLabel) {
+  const nextLocations = dedupeLocations(
+    getItemLocations(item).filter((location) => location !== labelToRemove),
+  );
+
+  const resolvedLocations =
+    nextLocations.length > 0 ? nextLocations : [fallbackLabel];
+
+  return {
+    location: resolvedLocations[0],
+    locations: resolvedLocations,
+  };
+}
+
 function App() {
   const [items, setItems] = useState([]);
   const [households, setHouseholds] = useState([]);
+  const [locationRecords, setLocationRecords] = useState([]);
   const [locationOptions, setLocationOptions] = useState([]);
   const [selectedHouseholdId, setSelectedHouseholdId] = useState(getInitialHouseholdId);
   const [newHouseholdName, setNewHouseholdName] = useState("");
+  const [newHouseholdLocationLabel, setNewHouseholdLocationLabel] = useState("");
   const [editingHouseholdId, setEditingHouseholdId] = useState(null);
   const [editingHouseholdName, setEditingHouseholdName] = useState("");
+  const [locationManagerOpen, setLocationManagerOpen] = useState(false);
+  const [editingLocationId, setEditingLocationId] = useState(null);
+  const [editingLocationName, setEditingLocationName] = useState("");
   const [form, setForm] = useState(EMPTY_FORM);
   const [destination, setDestination] = useState(STATUS.INVENTORY);
   const [editingId, setEditingId] = useState(null);
@@ -122,6 +158,7 @@ function App() {
   const [creatingHousehold, setCreatingHousehold] = useState(false);
   const [savingHousehold, setSavingHousehold] = useState(false);
   const [deletingHouseholdId, setDeletingHouseholdId] = useState(null);
+  const [workingLocationId, setWorkingLocationId] = useState(null);
   const [activeItemId, setActiveItemId] = useState(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -249,11 +286,14 @@ function App() {
 
       if (fetchError) {
         setError(getFriendlyErrorMessage(fetchError.message));
+        setLocationRecords([]);
         setLocationOptions([]);
         return;
       }
 
-      const labels = (data ?? []).map((entry) => entry.label);
+      const nextRecords = data ?? [];
+      const labels = nextRecords.map((entry) => entry.label);
+      setLocationRecords(nextRecords);
       setLocationOptions(labels);
       setForm((current) => ({
         ...current,
@@ -335,20 +375,27 @@ function App() {
     setSelectedHouseholdId(nextId);
     window.localStorage.setItem(HOUSEHOLD_STORAGE_KEY, nextId);
     setItems([]);
+    setLocationRecords([]);
     setLocationOptions([]);
     setSearchQuery("");
     setEditingId(null);
     setSheetOpen(false);
+    setLocationManagerOpen(false);
   }
 
   function returnToHouseholdChooser() {
     setSelectedHouseholdId("");
     setItems([]);
+    setLocationRecords([]);
     setLocationOptions([]);
     setSearchQuery("");
     setEditingId(null);
     setEditingHouseholdId(null);
     setEditingHouseholdName("");
+    setLocationManagerOpen(false);
+    setEditingLocationId(null);
+    setEditingLocationName("");
+    setNewHouseholdLocationLabel("");
     setSheetOpen(false);
     window.localStorage.removeItem(HOUSEHOLD_STORAGE_KEY);
   }
@@ -356,11 +403,39 @@ function App() {
   function startHouseholdEdit(household) {
     setEditingHouseholdId(household.id);
     setEditingHouseholdName(household.name);
+    setLocationManagerOpen(false);
+    setEditingLocationId(null);
+    setEditingLocationName("");
   }
 
   function cancelHouseholdEdit() {
     setEditingHouseholdId(null);
     setEditingHouseholdName("");
+  }
+
+  function openLocationManager() {
+    setLocationManagerOpen(true);
+    setEditingHouseholdId(null);
+    setEditingHouseholdName("");
+    setEditingLocationId(null);
+    setEditingLocationName("");
+  }
+
+  function closeLocationManager() {
+    setLocationManagerOpen(false);
+    setEditingLocationId(null);
+    setEditingLocationName("");
+    setNewHouseholdLocationLabel("");
+  }
+
+  function startLocationEdit(locationRecord) {
+    setEditingLocationId(locationRecord.id);
+    setEditingLocationName(locationRecord.label);
+  }
+
+  function cancelLocationEdit() {
+    setEditingLocationId(null);
+    setEditingLocationName("");
   }
 
   function handleFieldChange(event) {
@@ -433,13 +508,16 @@ function App() {
         household_id: selectedHouseholdId,
         label,
       })
-      .select("label")
+      .select("id, household_id, label")
       .single();
 
     if (insertError) {
       throw insertError;
     }
 
+    setLocationRecords((current) =>
+      [...current, data].sort((a, b) => a.label.localeCompare(b.label)),
+    );
     setLocationOptions((current) =>
       [...current, data.label].sort((a, b) => a.localeCompare(b)),
     );
@@ -467,6 +545,29 @@ function App() {
           : [...current.locations, createdLabel],
         newLocation: "",
       }));
+    } catch (locationError) {
+      setError(getFriendlyErrorMessage(locationError.message));
+    }
+
+    setSavingLocation(false);
+  }
+
+  async function handleCreateManagedLocation(event) {
+    event.preventDefault();
+
+    if (!hasSupabaseConfig) {
+      setError(
+        "Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.",
+      );
+      return;
+    }
+
+    setSavingLocation(true);
+    setError("");
+
+    try {
+      await ensureLocationLabel(newHouseholdLocationLabel);
+      setNewHouseholdLocationLabel("");
     } catch (locationError) {
       setError(getFriendlyErrorMessage(locationError.message));
     }
@@ -520,6 +621,197 @@ function App() {
     setNewHouseholdName("");
     persistHouseholdSelection(data.id);
     setCreatingHousehold(false);
+  }
+
+  async function renameLocationLabel(locationRecord) {
+    const nextLabel = normalizeLocationLabel(editingLocationName);
+
+    if (!locationRecord?.id || !locationRecord?.label) {
+      return;
+    }
+
+    if (!nextLabel) {
+      setError("Location label is required.");
+      return;
+    }
+
+    const duplicateMatch = locationRecords.find(
+      (entry) =>
+        entry.id !== locationRecord.id &&
+        entry.label.toLowerCase() === nextLabel.toLowerCase(),
+    );
+
+    if (duplicateMatch) {
+      setError("That location label already exists in this household.");
+      return;
+    }
+
+    setWorkingLocationId(locationRecord.id);
+    setError("");
+
+    const previousLabel = locationRecord.label;
+    const { data, error: updateError } = await supabase
+      .from("household_locations")
+      .update({ label: nextLabel })
+      .eq("id", locationRecord.id)
+      .select("id, household_id, label")
+      .single();
+
+    if (updateError) {
+      setWorkingLocationId(null);
+      setError(getFriendlyErrorMessage(updateError.message));
+      return;
+    }
+
+    const affectedItems = items.filter((item) =>
+      getItemLocations(item).includes(previousLabel),
+    );
+
+    try {
+      const updatedItems = await Promise.all(
+        affectedItems.map(async (item) => {
+          const patch = replaceItemLocationLabel(item, previousLabel, data.label);
+          const { data: updatedItem, error: itemError } = await supabase
+            .from("items")
+            .update(patch)
+            .eq("id", item.id)
+            .select(
+              "id, household_id, name, location, locations, quantity, quantity_unit, status, created_at",
+            )
+            .single();
+
+          if (itemError) {
+            throw itemError;
+          }
+
+          return updatedItem;
+        }),
+      );
+
+      setItems((current) =>
+        current.map(
+          (item) => updatedItems.find((entry) => entry.id === item.id) ?? item,
+        ),
+      );
+      setLocationRecords((current) =>
+        current
+          .map((entry) => (entry.id === locationRecord.id ? data : entry))
+          .sort((a, b) => a.label.localeCompare(b.label)),
+      );
+      setLocationOptions((current) =>
+        current
+          .map((label) => (label === previousLabel ? data.label : label))
+          .sort((a, b) => a.localeCompare(b)),
+      );
+      setForm((current) => ({
+        ...current,
+        locations: dedupeLocations(
+          (current.locations ?? []).map((label) =>
+            label === previousLabel ? data.label : label,
+          ),
+        ),
+        location:
+          current.location === previousLabel ? data.label : current.location,
+      }));
+      cancelLocationEdit();
+    } catch (itemError) {
+      setError(getFriendlyErrorMessage(itemError.message));
+    }
+
+    setWorkingLocationId(null);
+  }
+
+  async function deleteLocationLabel(locationRecord) {
+    if (!locationRecord?.id || !locationRecord?.label) {
+      return;
+    }
+
+    if (locationOptions.length <= 1) {
+      setError("Create another location before deleting the last one.");
+      return;
+    }
+
+    const fallbackLabel =
+      locationOptions.find((label) => label !== locationRecord.label) ??
+      DEFAULT_LOCATION;
+
+    setWorkingLocationId(locationRecord.id);
+    setError("");
+
+    const affectedItems = items.filter((item) =>
+      getItemLocations(item).includes(locationRecord.label),
+    );
+
+    try {
+      const updatedItems = await Promise.all(
+        affectedItems.map(async (item) => {
+          const patch = removeItemLocationLabel(
+            item,
+            locationRecord.label,
+            fallbackLabel,
+          );
+          const { data: updatedItem, error: itemError } = await supabase
+            .from("items")
+            .update(patch)
+            .eq("id", item.id)
+            .select(
+              "id, household_id, name, location, locations, quantity, quantity_unit, status, created_at",
+            )
+            .single();
+
+          if (itemError) {
+            throw itemError;
+          }
+
+          return updatedItem;
+        }),
+      );
+
+      const { error: deleteError } = await supabase
+        .from("household_locations")
+        .delete()
+        .eq("id", locationRecord.id);
+
+      if (deleteError) {
+        throw deleteError;
+      }
+
+      setItems((current) =>
+        current.map(
+          (item) => updatedItems.find((entry) => entry.id === item.id) ?? item,
+        ),
+      );
+      setLocationRecords((current) =>
+        current.filter((entry) => entry.id !== locationRecord.id),
+      );
+      setLocationOptions((current) =>
+        current.filter((label) => label !== locationRecord.label),
+      );
+      setForm((current) => {
+        const nextLocations = dedupeLocations(
+          (current.locations ?? []).filter(
+            (label) => label !== locationRecord.label,
+          ),
+        );
+
+        return {
+          ...current,
+          locations: nextLocations.length > 0 ? nextLocations : [fallbackLabel],
+          location:
+            current.location === locationRecord.label
+              ? fallbackLabel
+              : current.location,
+        };
+      });
+
+      if (editingLocationId === locationRecord.id) {
+        cancelLocationEdit();
+      }
+    } catch (locationError) {
+      setError(getFriendlyErrorMessage(locationError.message));
+    }
+
+    setWorkingLocationId(null);
   }
 
   async function handleSaveHouseholdName(event) {
@@ -974,6 +1266,13 @@ function App() {
               <button
                 className="header-button"
                 type="button"
+                onClick={openLocationManager}
+              >
+                Locations
+              </button>
+              <button
+                className="header-button"
+                type="button"
                 onClick={returnToHouseholdChooser}
               >
                 Change
@@ -1035,6 +1334,124 @@ function App() {
                 </button>
               </div>
             </form>
+          </section>
+        ) : null}
+
+        {locationManagerOpen ? (
+          <section className="surface-card household-inline-editor">
+            <div className="section-heading section-heading--compact">
+              <div>
+                <p className="section-kicker">Manage Locations</p>
+                <h2>Rename or remove labels</h2>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={closeLocationManager}
+                aria-label="Close location manager"
+              >
+                x
+              </button>
+            </div>
+
+            <section className="location-manager">
+              <form className="sheet-form location-manager__create" onSubmit={handleCreateManagedLocation}>
+                <div className="grid-two grid-two--location">
+                  <label>
+                    <span>New location label</span>
+                    <input
+                      name="newHouseholdLocationLabel"
+                      type="text"
+                      placeholder="Laundry room, Hall closet..."
+                      value={newHouseholdLocationLabel}
+                      onChange={(event) => setNewHouseholdLocationLabel(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    className="secondary-button location-create-button"
+                    type="submit"
+                    disabled={savingLocation}
+                  >
+                    {savingLocation ? "Adding..." : "Add location"}
+                  </button>
+                </div>
+              </form>
+
+              {locationRecords.length === 0 ? (
+                <div className="empty-state">
+                  <h3>No locations yet</h3>
+                  <p>Add a location label so items can be organized by place.</p>
+                </div>
+              ) : (
+                <div className="location-manager__list">
+                  {locationRecords.map((locationRecord) => {
+                    const isEditingLocation = editingLocationId === locationRecord.id;
+                    const isWorkingLocation = workingLocationId === locationRecord.id;
+
+                    return (
+                      <div key={locationRecord.id} className="location-manager__item">
+                        {isEditingLocation ? (
+                          <div className="location-manager__editor">
+                            <label>
+                              <span>Location label</span>
+                              <input
+                                name={`location-${locationRecord.id}`}
+                                type="text"
+                                value={editingLocationName}
+                                onChange={(event) => setEditingLocationName(event.target.value)}
+                              />
+                            </label>
+                            <div className="location-manager__actions">
+                              <button
+                                className="primary-button"
+                                type="button"
+                                onClick={() => renameLocationLabel(locationRecord)}
+                                disabled={isWorkingLocation}
+                              >
+                                {isWorkingLocation ? "Saving..." : "Save"}
+                              </button>
+                              <button
+                                className="ghost-button"
+                                type="button"
+                                onClick={cancelLocationEdit}
+                                disabled={isWorkingLocation}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="location-manager__label">
+                              <strong>{locationRecord.label}</strong>
+                              <small>Used across this household</small>
+                            </div>
+                            <div className="location-manager__actions">
+                              <button
+                                className="mini-action-button"
+                                type="button"
+                                onClick={() => startLocationEdit(locationRecord)}
+                                disabled={isWorkingLocation}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                className="mini-action-button mini-action-button--danger"
+                                type="button"
+                                onClick={() => deleteLocationLabel(locationRecord)}
+                                disabled={isWorkingLocation || locationOptions.length <= 1}
+                              >
+                                {isWorkingLocation ? "Removing..." : "Delete"}
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </section>
         ) : null}
 
